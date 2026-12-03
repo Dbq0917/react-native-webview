@@ -748,7 +748,11 @@ RCTAutoInsetsProtocol>
   if ([message.name isEqualToString:HistoryShimName]) {
     if (_onLoadingFinish) {
       NSMutableDictionary<NSString *, id> *event = [self baseEvent];
-      [event addEntriesFromDictionary: @{@"navigationType": message.body}];
+      // The history shim user script is injected for the main frame only.
+      [event addEntriesFromDictionary: @{
+        @"navigationType": message.body,
+        @"isMainFrame": @YES
+      }];
       _onLoadingFinish(event);
     }
   } else if ([message.name isEqualToString:MessageHandlerName]) {
@@ -1343,7 +1347,8 @@ RCTAutoInsetsProtocol>
                         NSMutableDictionary<NSString *, id> *event = [self baseEvent];
                         [event addEntriesFromDictionary: @{
                             @"url": (request.URL).absoluteString,
-                            @"navigationType": navigationTypes[@(navigationType)]
+                            @"navigationType": navigationTypes[@(navigationType)],
+                            @"isMainFrame": @(isTopFrame)
                         }];
                         self->_onLoadingStart(event);
                     }
@@ -1378,7 +1383,8 @@ RCTAutoInsetsProtocol>
             NSMutableDictionary<NSString *, id> *event = [self baseEvent];
             [event addEntriesFromDictionary: @{
                 @"url": (request.URL).absoluteString,
-                @"navigationType": navigationTypes[@(navigationType)]
+                @"navigationType": navigationTypes[@(navigationType)],
+                @"isMainFrame": @(isTopFrame)
             }];
             _onLoadingStart(event);
         }
@@ -1538,7 +1544,14 @@ didFinishNavigation:(WKNavigation *)navigation
   }
 
   if (_onLoadingFinish) {
-    _onLoadingFinish([self baseEvent]);
+    // WKNavigationDelegate navigation lifecycle callbacks report the main
+    // document navigation; embedded-frame navigations only reach the policy
+    // delegates (which carry targetFrame.isMainFrame). Stamp the frame scope
+    // so the shared loading logic can rely on the same contract on every
+    // platform and never let an embedded completion close the main overlay.
+    NSMutableDictionary<NSString *, id> *event = [self baseEvent];
+    [event addEntriesFromDictionary: @{@"isMainFrame": @YES}];
+    _onLoadingFinish(event);
   }
 }
 

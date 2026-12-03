@@ -98,7 +98,6 @@ const WebViewComponent = forwardRef<unknown, IOSWebViewProps>(
       onShouldStartLoadWithRequest,
       onMessage,
       viewState,
-      setViewState,
       lastErrorEvent,
       onHttpError,
       onLoadingError,
@@ -106,6 +105,8 @@ const WebViewComponent = forwardRef<unknown, IOSWebViewProps>(
       onLoadingProgress,
       onOpenWindow,
       onContentProcessDidTerminate,
+      invalidateLoadRecord,
+      restartLoading,
     } = useWebViewLogic({
       onNavigationStateChange,
       onLoad,
@@ -126,10 +127,16 @@ const WebViewComponent = forwardRef<unknown, IOSWebViewProps>(
     useImperativeHandle(
       ref,
       () => ({
-        goForward: () => webViewRef.current && Commands.goForward(webViewRef.current),
-        goBack: () => webViewRef.current && Commands.goBack(webViewRef.current),
+        goForward: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goForward(webViewRef.current);
+        },
+        goBack: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goBack(webViewRef.current);
+        },
         reload: () => {
-          setViewState('LOADING');
+          restartLoading();
           if (webViewRef.current) {
             Commands.reload(webViewRef.current);
           }
@@ -143,7 +150,7 @@ const WebViewComponent = forwardRef<unknown, IOSWebViewProps>(
         clearCache: (includeDiskFiles: boolean) =>
           webViewRef.current && Commands.clearCache(webViewRef.current, includeDiskFiles),
       }),
-      [setViewState, webViewRef],
+      [invalidateLoadRecord, restartLoading, webViewRef],
     );
 
     useWarnIfChanges(allowsInlineMediaPlayback, 'allowsInlineMediaPlayback');

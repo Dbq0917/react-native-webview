@@ -91,6 +91,11 @@ export interface WebViewNativeProgressEvent extends WebViewNativeEvent {
 export interface WebViewNavigation extends WebViewNativeEvent {
   navigationType: 'click' | 'formsubmit' | 'backforward' | 'reload' | 'formresubmit' | 'other';
   mainDocumentURL?: string;
+  /**
+   * Whether the navigation event targets the main document. Absent on older
+   * native containers, in which case the event is treated as main-frame.
+   */
+  isMainFrame?: boolean;
 }
 
 export interface ShouldStartLoadRequest extends WebViewNavigation {

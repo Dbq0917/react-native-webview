@@ -75,13 +75,14 @@ const WebViewComponent = forwardRef<unknown, MacOSWebViewProps>(
       onShouldStartLoadWithRequest,
       onMessage,
       viewState,
-      setViewState,
       lastErrorEvent,
       onHttpError,
       onLoadingError,
       onLoadingFinish,
       onLoadingProgress,
       onContentProcessDidTerminate,
+      invalidateLoadRecord,
+      restartLoading,
     } = useWebViewLogic({
       onNavigationStateChange,
       onLoad,
@@ -100,10 +101,16 @@ const WebViewComponent = forwardRef<unknown, MacOSWebViewProps>(
     useImperativeHandle(
       ref,
       () => ({
-        goForward: () => webViewRef.current && Commands.goForward(webViewRef.current),
-        goBack: () => webViewRef.current && Commands.goBack(webViewRef.current),
+        goForward: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goForward(webViewRef.current);
+        },
+        goBack: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goBack(webViewRef.current);
+        },
         reload: () => {
-          setViewState('LOADING');
+          restartLoading();
           if (webViewRef.current) {
             Commands.reload(webViewRef.current);
           }
@@ -115,7 +122,7 @@ const WebViewComponent = forwardRef<unknown, MacOSWebViewProps>(
           webViewRef.current && Commands.injectJavaScript(webViewRef.current, data),
         requestFocus: () => webViewRef.current && Commands.requestFocus(webViewRef.current),
       }),
-      [setViewState, webViewRef],
+      [invalidateLoadRecord, restartLoading, webViewRef],
     );
 
     useWarnIfChanges(allowsInlineMediaPlayback, 'allowsInlineMediaPlayback');

@@ -73,7 +73,7 @@ public class RNCWebViewClient extends WebViewClient {
         new TopLoadingStartEvent(
           UIManagerHelper.getSurfaceId(webView),
           RNCWebViewWrapper.getReactTagFromWebView(webView),
-          createWebViewEvent(webView, url)));
+          createWebViewEvent(webView, url, true)));
     }
 
     @Override
@@ -305,12 +305,22 @@ public class RNCWebViewClient extends WebViewClient {
     }
 
     protected WritableMap createWebViewEvent(WebView webView, String url) {
+        // All existing call sites report main-document lifecycle events
+        // (onPageStarted/onPageFinished/history updates and top-level errors).
+        return createWebViewEvent(webView, url, true);
+    }
+
+    protected WritableMap createWebViewEvent(WebView webView, String url, boolean isMainFrame) {
         WritableMap event = Arguments.createMap();
         event.putDouble("target", RNCWebViewWrapper.getReactTagFromWebView(webView));
         // Don't use webView.getUrl() here, the URL isn't updated to the new value yet in callbacks
         // like onPageFinished
         event.putString("url", url);
         event.putBoolean("loading", !mLastLoadFailed && webView.getProgress() != 100);
+        // Lets the shared loading logic distinguish the main document from
+        // embedded documents (iframes); embedded completion must not close
+        // the main load's loading layer.
+        event.putBoolean("isMainFrame", isMainFrame);
         event.putString("title", webView.getTitle());
         event.putBoolean("canGoBack", webView.canGoBack());
         event.putBoolean("canGoForward", webView.canGoForward());

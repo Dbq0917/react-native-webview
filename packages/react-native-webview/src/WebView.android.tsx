@@ -113,7 +113,6 @@ const WebViewComponent = forwardRef<unknown, AndroidWebViewProps>(
       onShouldStartLoadWithRequest,
       onMessage,
       viewState,
-      setViewState,
       lastErrorEvent,
       onHttpError,
       onLoadingError,
@@ -122,6 +121,8 @@ const WebViewComponent = forwardRef<unknown, AndroidWebViewProps>(
       onLoadingProgress,
       onOpenWindow,
       onRenderProcessGone,
+      invalidateLoadRecord,
+      restartLoading,
     } = useWebViewLogic({
       onNavigationStateChange,
       onLoad,
@@ -143,10 +144,16 @@ const WebViewComponent = forwardRef<unknown, AndroidWebViewProps>(
     useImperativeHandle(
       ref,
       () => ({
-        goForward: () => webViewRef.current && Commands.goForward(webViewRef.current),
-        goBack: () => webViewRef.current && Commands.goBack(webViewRef.current),
+        goForward: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goForward(webViewRef.current);
+        },
+        goBack: () => {
+          invalidateLoadRecord();
+          return webViewRef.current && Commands.goBack(webViewRef.current);
+        },
         reload: () => {
-          setViewState('LOADING');
+          restartLoading();
           if (webViewRef.current) {
             Commands.reload(webViewRef.current);
           }
@@ -162,7 +169,7 @@ const WebViewComponent = forwardRef<unknown, AndroidWebViewProps>(
           webViewRef.current && Commands.clearCache(webViewRef.current, includeDiskFiles),
         clearHistory: () => webViewRef.current && Commands.clearHistory(webViewRef.current),
       }),
-      [setViewState, webViewRef],
+      [invalidateLoadRecord, restartLoading, webViewRef],
     );
 
     useEffect(() => {

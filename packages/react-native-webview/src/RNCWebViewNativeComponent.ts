@@ -68,6 +68,7 @@ export type WebViewNavigationEvent = Readonly<{
   lockIdentifier: CodegenTypes.Double;
   navigationType: 'click' | 'formsubmit' | 'backforward' | 'reload' | 'formresubmit' | 'other';
   mainDocumentURL?: string;
+  isMainFrame?: boolean;
 }>;
 
 export type ShouldStartLoadRequestEvent = Readonly<{

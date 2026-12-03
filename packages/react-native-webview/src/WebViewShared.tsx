@@ -35,6 +35,150 @@ const passesWhitelist = (compiledWhitelist: readonly string[], url: string) => {
 const compileWhitelist = (originWhitelist: readonly string[]): readonly string[] =>
   ['about:blank', ...(originWhitelist || [])].map(originWhitelistToRegex);
 
+export type LoadingViewState = 'IDLE' | 'LOADING' | 'ERROR';
+
+export interface LoadRecord {
+  /** Monotonic id of the load; redirect hops keep the same record. */
+  id: number;
+  /** Latest URL observed for this load (the redirect landing URL included). */
+  url: string;
+}
+
+/**
+ * Minimal structural view of a navigation event used by the loading tracker.
+ * Native containers report `isMainFrame` (Android) or `isTopFrame` (Apple)
+ * when they can distinguish the main document from embedded documents.
+ */
+export interface LoadingNavigationEventLike {
+  url: string;
+  isMainFrame?: boolean;
+  isTopFrame?: boolean;
+}
+
+/**
+ * Whether a navigation event belongs to the main document.
+ *
+ * Events from older native containers (or platforms that only emit main-frame
+ * lifecycle events) do not carry a frame flag, so they are treated as main
+ * frame to preserve the previous behavior.
+ */
+export const isMainFrameNavigation = (event: LoadingNavigationEventLike): boolean => {
+  if (typeof event.isMainFrame === 'boolean') {
+    return event.isMainFrame;
+  }
+  if (typeof event.isTopFrame === 'boolean') {
+    return event.isTopFrame;
+  }
+  return true;
+};
+
+/**
+ * Owns the single load record that backs the loading overlay.
+ *
+ * One top-level load (including server redirects) is one record: the initial
+ * start and every redirect-hop start continue the active record and only
+ * update its URL, so the redirected landing URL no longer has to equal the
+ * URL captured at the first start. Only a main-document finish closes the
+ * record; completion events from embedded documents (iframes) are ignored.
+ * Explicit back/forward/reload actions call `invalidate`/`restart` first so
+ * late events from the previous load cannot drive the overlay.
+ */
+export class LoadingRecordTracker {
+  private nextRecordId = 0;
+  private record: LoadRecord | null = null;
+  private recordVoided = false;
+  private viewState: LoadingViewState;
+
+  constructor(initialViewState: LoadingViewState = 'IDLE') {
+    this.viewState = initialViewState;
+  }
+
+  get state(): LoadingViewState {
+    return this.viewState;
+  }
+
+  get activeRecord(): LoadRecord | null {
+    return this.record;
+  }
+
+  private openRecord(url: string): LoadRecord {
+    this.nextRecordId += 1;
+    this.record = { id: this.nextRecordId, url };
+    this.recordVoided = false;
+    return this.record;
+  }
+
+  /**
+   * Main-frame load start. The first start opens a record; a later start for
+   * the same load (a redirect hop) continues the record and follows the new
+   * landing URL instead of opening a second one.
+   */
+  startMainLoad(url: string): LoadingViewState {
+    if (this.record === null || this.recordVoided) {
+      this.openRecord(url);
+    } else {
+      this.record = { ...this.record, url };
+    }
+    this.viewState = 'LOADING';
+    return this.viewState;
+  }
+
+  /**
+   * Main-document completion. The URL may be the final redirect landing URL,
+   * so no URL equality check against the start URL is performed. A finish
+   * arriving after the record was explicitly voided (back/reload) is ignored.
+   */
+  finishMainLoad(url: string): LoadingViewState {
+    if (this.recordVoided) {
+      return this.viewState;
+    }
+    if (this.record !== null) {
+      this.record = { ...this.record, url };
+    }
+    this.viewState = 'IDLE';
+    return this.viewState;
+  }
+
+  failMainLoad(): LoadingViewState {
+    this.viewState = 'ERROR';
+    return this.viewState;
+  }
+
+  /**
+   * Void the active record before a back/forward/reload command. The next
+   * main-frame start opens a fresh record; late finishes of the old record
+   * are discarded.
+   */
+  invalidate(): void {
+    this.record = null;
+    this.recordVoided = true;
+  }
+
+  /** Begin an explicit new loading phase (reload or a navigation button). */
+  restart(url = ''): LoadingViewState {
+    this.openRecord(url);
+    this.viewState = 'LOADING';
+    return this.viewState;
+  }
+
+  /** Feed a native `onLoadingStart` event through the frame-aware rule. */
+  handleLoadStart(event: LoadingNavigationEventLike): LoadingViewState {
+    if (!isMainFrameNavigation(event)) {
+      return this.viewState;
+    }
+    return this.startMainLoad(event.url);
+  }
+
+  /** Feed a native `onLoadingFinish` event through the frame-aware rule. */
+  handleLoadFinish(event: LoadingNavigationEventLike): LoadingViewState {
+    if (!isMainFrameNavigation(event)) {
+      // Embedded document completion must not close the main load overlay.
+      return this.viewState;
+    }
+    return this.finishMainLoad(event.url);
+  }
+}
+
 const createOnShouldStartLoadWithRequest = (
   loadRequest: (shouldStart: boolean, url: string, lockIdentifier: number) => void,
   originWhitelist: readonly string[],
@@ -133,7 +277,15 @@ export const useWebViewLogic = ({
     startInLoadingState ? 'LOADING' : 'IDLE',
   );
   const [lastErrorEvent, setLastErrorEvent] = useState<WebViewError | null>(null);
-  const startUrl = useRef<string | null>(null);
+  const loadingRecordTrackerRef = useRef<LoadingRecordTracker | null>(null);
+  if (loadingRecordTrackerRef.current === null) {
+    loadingRecordTrackerRef.current = new LoadingRecordTracker(
+      startInLoadingState ? 'LOADING' : 'IDLE',
+    );
+  }
+  // The built-in loading overlay is opt-in via `startInLoadingState`; explicit
+  // reload/back actions re-arm it even when the prop was not set.
+  const loadingOverlayArmedRef = useRef<boolean>(startInLoadingState ?? false);
 
   const updateNavigationState = useCallback(
     (event: WebViewNavigationEvent) => {
@@ -144,9 +296,12 @@ export const useWebViewLogic = ({
 
   const onLoadingStart = useCallback(
     (event: WebViewNavigationEvent) => {
-      // Needed for android
-      startUrl.current = event.nativeEvent.url;
-      // !Needed for android
+      const nextPhase = loadingRecordTrackerRef.current?.handleLoadStart(event.nativeEvent);
+      if (nextPhase === 'LOADING') {
+        setViewState((previousViewState) =>
+          previousViewState === 'IDLE' && !loadingOverlayArmedRef.current ? 'IDLE' : 'LOADING',
+        );
+      }
 
       onLoadStart?.(event);
       updateNavigationState(event);
@@ -166,6 +321,7 @@ export const useWebViewLogic = ({
       if (event.isDefaultPrevented()) {
         return;
       }
+      loadingRecordTrackerRef.current?.failMainLoad();
       setViewState('ERROR');
       setLastErrorEvent(event.nativeEvent);
     },
@@ -208,18 +364,28 @@ export const useWebViewLogic = ({
     (event: WebViewNavigationEvent) => {
       onLoad?.(event);
       onLoadEnd?.(event);
-      const {
-        nativeEvent: { url },
-      } = event;
-      // on Android, only if url === startUrl
-      if (Platform.OS !== 'android' || url === startUrl.current) {
+      // Only the main-document completion closes the loading layer; redirect
+      // landing URLs are tracked on the same record, so no URL equality
+      // check against the start URL is needed. Embedded-frame finish events
+      // leave the overlay untouched.
+      const nextPhase = loadingRecordTrackerRef.current?.handleLoadFinish(event.nativeEvent);
+      if (nextPhase === 'IDLE') {
         setViewState('IDLE');
       }
-      // !on Android, only if url === startUrl
       updateNavigationState(event);
     },
     [onLoad, onLoadEnd, updateNavigationState],
   );
+
+  const invalidateLoadRecord = useCallback(() => {
+    loadingRecordTrackerRef.current?.invalidate();
+  }, []);
+
+  const restartLoading = useCallback(() => {
+    loadingOverlayArmedRef.current = true;
+    loadingRecordTrackerRef.current?.restart();
+    setViewState('LOADING');
+  }, []);
 
   const onMessage = useCallback(
     (event: WebViewMessageEvent) => {
@@ -274,6 +440,8 @@ export const useWebViewLogic = ({
     onOpenWindow,
     viewState,
     setViewState,
+    invalidateLoadRecord,
+    restartLoading,
     lastErrorEvent,
   };
 };

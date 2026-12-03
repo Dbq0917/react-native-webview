@@ -1,6 +1,10 @@
 import { Linking } from 'react-native';
 
-import { defaultOriginWhitelist, createOnShouldStartLoadWithRequest } from '../WebViewShared';
+import {
+  defaultOriginWhitelist,
+  createOnShouldStartLoadWithRequest,
+  LoadingRecordTracker,
+} from '../WebViewShared';
 
 Linking.openURL.mockResolvedValue(undefined);
 Linking.canOpenURL.mockResolvedValue(true);
@@ -29,6 +33,49 @@ async function flushPromises() {
 describe('WebViewShared', () => {
   test('exports defaultOriginWhitelist', () => {
     expect(defaultOriginWhitelist).toMatchSnapshot();
+  });
+
+  describe('loading state', () => {
+    const SHORT_LINK_URL = 'https://short.example.com/activity/reczz28guh2O6bvw';
+    const FINAL_LANDING_URL = 'https://activity.example.com/detail/123';
+    const EMBEDDED_FORM_URL = 'https://form.example.com/embed/registration';
+
+    const navigationEvent = (url, overrides = {}) => ({
+      url,
+      loading: true,
+      title: '',
+      canGoBack: false,
+      canGoForward: false,
+      lockIdentifier: 0,
+      ...overrides,
+    });
+
+    test('redirect landing closes the load record and embedded completion does not', () => {
+      const tracker = new LoadingRecordTracker('LOADING');
+
+      // The short link opens one load record.
+      tracker.handleLoadStart(navigationEvent(SHORT_LINK_URL));
+      expect(tracker.state).toBe('LOADING');
+      expect(tracker.activeRecord).toEqual({ id: 1, url: SHORT_LINK_URL });
+
+      // The server redirects to the final address: the redirect start continues
+      // the same record and follows the landing URL instead of comparing URLs.
+      tracker.handleLoadStart(navigationEvent(FINAL_LANDING_URL));
+      expect(tracker.state).toBe('LOADING');
+      expect(tracker.activeRecord).toEqual({ id: 1, url: FINAL_LANDING_URL });
+
+      // The embedded form document finishes inside an iframe while the main
+      // document is still loading: it must not dismiss the loading layer.
+      tracker.handleLoadFinish(navigationEvent(EMBEDDED_FORM_URL, { isMainFrame: false }));
+      expect(tracker.state).toBe('LOADING');
+      expect(tracker.activeRecord).toEqual({ id: 1, url: FINAL_LANDING_URL });
+
+      // The main document completes at the redirected landing URL, which never
+      // equalled the initial short-link URL: the loading layer is dismissed.
+      tracker.handleLoadFinish(navigationEvent(FINAL_LANDING_URL, { isMainFrame: true }));
+      expect(tracker.state).toBe('IDLE');
+      expect(tracker.activeRecord?.url).toBe(FINAL_LANDING_URL);
+    });
   });
 
   describe('createOnShouldStartLoadWithRequest', () => {
